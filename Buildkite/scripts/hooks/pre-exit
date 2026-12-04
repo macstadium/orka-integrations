@@ -2,13 +2,43 @@
 
 set -eo pipefail
 
-currentDir="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null 2>&1 && pwd )"
-source "${currentDir}/../base.sh"
+# bootstrap.sh sources this hook after base.sh and emulators.sh, from the agent's hooks path, which
+# need not be next to the scripts. Load them from ../ only when this hook runs on its own.
+if ! declare -F delete_emulators > /dev/null; then
+    hooksDir="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null 2>&1 && pwd )"
+    # shellcheck source=SCRIPTDIR/../base.sh
+    source "${hooksDir}/../base.sh"
+    # shellcheck source=SCRIPTDIR/../emulators.sh
+    source "${hooksDir}/../emulators.sh"
+fi
 
 CONNECTION_INFO_FILE=/tmp/$BUILDKITE_JOB_ID-connection-info
 
+stop_emulator_deploys
+
+# Deleting the VM deletes its emulators, so it goes first: a cancelled job has only the agent's
+# cancel grace period for teardown. The emulators are deleted by name only when there is no VM to
+# delete or its delete failed.
+vm_delete_failed=0
 if [[ -f "$CONNECTION_INFO_FILE" ]]; then
     vm_name=$(<"$CONNECTION_INFO_FILE")
 
-    orka vm delete "$vm_name"
+    # bootstrap.sh records the name before the deploy starts, so the VM may never have existed: the
+    # deploy failed, or a cancel stopped it before Orka created the VM.
+    if ! orka vm delete "$vm_name"; then
+        if vm_absent "$vm_name"; then
+            echo "No VM '$vm_name' to delete: the job ended before Orka created it."
+        else
+            vm_delete_failed=1
+        fi
+    fi
+fi
+
+if [[ ! -f "$CONNECTION_INFO_FILE" ]] || (( vm_delete_failed )); then
+    delete_emulators
+fi
+rm -rf "$EMULATOR_STATE_DIR"
+
+if (( vm_delete_failed )); then
+    exit 1
 fi
