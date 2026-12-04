@@ -92,6 +92,8 @@ The bootstrap guards against this by itself:
 * It fails any job whose environment sets `ORKA_ENDPOINT`, `ORKA_TOKEN`, or a `*_SUBAGENT` setting, before it calls Orka.
 * It runs bash in privileged mode, so a job's `BASH_ENV`, `SHELLOPTS`, and exported shell functions do not run in the proxy agent.
 * It does not use the job's `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` (in either case), `SSL_CERT_FILE`, `SSL_CERT_DIR`, `GODEBUG`, or `KUBECONFIG` for the Orka CLI. The job still gets them on the VM.
+* It does not pass the VM a job's value for a variable the Buildkite agent protects, such as `BUILDKITE_COMMAND_EVAL` or `BUILDKITE_GIT_CLONE_FLAGS`. The agent ignores those values, lists them in `BUILDKITE_IGNORED_ENV`, and the job's log says which ones the VM did not get.
+* It passes the proxy agent's own settings to the VM's agent, so they apply to the job: `--no-command-eval`, `--allowed-repositories`, `--allowed-plugins`, `--redacted-vars`, and the agent endpoint, along with the settings in [Additional Buildkite environment variables](#advanced-additional-buildkite-environment-variables).
 
 **On Buildkite agent 4.5.0 or later**, also list the Orka variables in the agent's protected environment variables. Pass `-e BUILDKITE_PROTECTED_ENVIRONMENT_VARIABLES="ORKA_ENDPOINT,ORKA_TOKEN,BASH_ENV"` to `docker run`, or set `protected-environment-variables` in `buildkite-agent.cfg`. The agent then ignores job values for these variables instead of the bootstrap failing the job, and the job runs with the container's values. `BASH_ENV` is a second safeguard, for a setup that starts the bootstrap through another shell, which drops privileged mode.
 
@@ -238,21 +240,24 @@ This means your proxy agent must have visibility to the Orka environment. You ca
 
 ## Advanced: Additional Buildkite environment variables
 
-The ephemeral agent accepts the following optional environment variables:
+The proxy agent passes these settings of its own to the agent on the VM, which runs the job:
 
-* `BUILDKITE_AGENT_ACCESS_TOKEN_SUBAGENT`
-* `BUILDKITE_BUILD_PATH_SUBAGENT`
-* `BUILDKITE_HOOKS_PATH_SUBAGENT`
-* `BUILDKITE_PLUGINS_PATH_SUBAGENT`
-* `BUILDKITE_PLUGINS_ENABLED_SUBAGENT`
-* `BUILDKITE_PLUGINS_ENABLED_SUBAGENT`
-* `BUILDKITE_PLUGIN_VALIDATION_SUBAGENT`
-* `BUILDKITE_LOCAL_HOOKS_ENABLED_SUBAGENT`
-* `BUILDKITE_SSH_KEYSCAN_SUBAGENT`
-* `BUILDKITE_AGENT_DEBUG_SUBAGENT`
+* `BUILDKITE_AGENT_ACCESS_TOKEN`
+* `BUILDKITE_AGENT_ENDPOINT`
+* `BUILDKITE_AGENT_DEBUG`
+* `BUILDKITE_BUILD_PATH`
+* `BUILDKITE_HOOKS_PATH`
+* `BUILDKITE_PLUGINS_PATH`
+* `BUILDKITE_PLUGINS_ENABLED`
+* `BUILDKITE_PLUGIN_VALIDATION`
+* `BUILDKITE_LOCAL_HOOKS_ENABLED`
+* `BUILDKITE_SSH_KEYSCAN`
+* `BUILDKITE_COMMAND_EVAL`
+* `BUILDKITE_ALLOWED_REPOSITORIES`
+* `BUILDKITE_ALLOWED_PLUGINS`
+* `BUILDKITE_REDACTED_VARS`
 
-All of the above override the respective Buildkite environment variables without the `_SUBAGENT` suffix.
-For example: `BUILDKITE_AGENT_ACCESS_TOKEN_SUBAGENT` overwrites `BUILDKITE_AGENT_ACCESS_TOKEN`.
+To give the VM's agent a different value, set the same name with a `_SUBAGENT` suffix on the proxy agent. For example: `BUILDKITE_BUILD_PATH_SUBAGENT` replaces `BUILDKITE_BUILD_PATH` on the VM. A setting the proxy agent leaves unset is not passed, and the VM's agent uses its default. A job's step environment cannot change these settings, and it cannot set a `_SUBAGENT` variable.
 
 For more information about Buildkite environment variables, see [here][env-variables].
 

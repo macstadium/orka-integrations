@@ -132,18 +132,13 @@ for i in $(seq 1 30); do
     sleep 1s
 done
 
-# Applied on top of the job's environment.
-env_vars=(
-    "BUILDKITE_AGENT_ACCESS_TOKEN=${BUILDKITE_AGENT_ACCESS_TOKEN_SUBAGENT:-$BUILDKITE_AGENT_ACCESS_TOKEN}"
-    "BUILDKITE_BUILD_PATH=${BUILDKITE_BUILD_PATH_SUBAGENT:-$BUILDKITE_BUILD_PATH}"
-    "BUILDKITE_HOOKS_PATH=${BUILDKITE_HOOKS_PATH_SUBAGENT:-$BUILDKITE_HOOKS_PATH}"
-    "BUILDKITE_PLUGINS_PATH=${BUILDKITE_PLUGINS_PATH_SUBAGENT:-$BUILDKITE_PLUGINS_PATH}"
-    "BUILDKITE_PLUGINS_ENABLED=${BUILDKITE_PLUGINS_ENABLED_SUBAGENT:-$BUILDKITE_PLUGINS_ENABLED}"
-    "BUILDKITE_PLUGIN_VALIDATION=${BUILDKITE_PLUGIN_VALIDATION_SUBAGENT:-$BUILDKITE_PLUGIN_VALIDATION}"
-    "BUILDKITE_LOCAL_HOOKS_ENABLED=${BUILDKITE_LOCAL_HOOKS_ENABLED_SUBAGENT:-$BUILDKITE_LOCAL_HOOKS_ENABLED}"
-    "BUILDKITE_SSH_KEYSCAN=${BUILDKITE_SSH_KEYSCAN_SUBAGENT:-$BUILDKITE_SSH_KEYSCAN}"
-    "BUILDKITE_AGENT_DEBUG=${BUILDKITE_AGENT_DEBUG_SUBAGENT:-$BUILDKITE_AGENT_DEBUG}"
-)
+# The proxy agent's settings for the VM's agent, applied on top of the job's environment.
+env_vars=()
+for setting in "${VM_AGENT_SETTINGS[@]}"; do
+    if value=$(vm_agent_setting "$setting"); then
+        env_vars+=("$setting=$value")
+    fi
+done
 
 if (( ${#emulator_configs[@]} > 0 )); then
     echo "~~~ Waiting for Android emulators"
@@ -160,6 +155,16 @@ if (( ${#emulator_configs[@]} > 0 )); then
 fi
 
 echo "~~~ Delegating job to the ephemeral agent"
+
+if ! ignored=$(ignored_job_env "$BUILDKITE_ENV_JSON_FILE"); then
+    echo "Unable to read the job's environment from $BUILDKITE_ENV_JSON_FILE." >&2
+    exit 1
+fi
+while IFS= read -r name; do
+    if [[ -n "$name" ]]; then
+        echo "Not passing the job's $name to the VM: the agent protects it and ignored the job's value."
+    fi
+done <<< "$ignored"
 
 if ! vm_script=$(job_env_script "$BUILDKITE_ENV_JSON_FILE" "${currentDir}/run.sh" "${env_vars[@]}"); then
     exit 1

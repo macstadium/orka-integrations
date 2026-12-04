@@ -256,6 +256,53 @@ export B='it'\\''s'" ]
     [ "$(jq -r .EMPTY <<< "$output")" = "" ]
 }
 
+@test "job_env_exports leaves out the variables the agent ignored, but not arguments" {
+    job_env '{"BUILDKITE_GIT_CLONE_FLAGS":"-v --no-tags","BUILDKITE_COMMAND_EVAL":"true","BUILDKITE_SHELL":"/bin/sh -c","KEEP":"me"}'
+    export BUILDKITE_IGNORED_ENV="BUILDKITE_GIT_CLONE_FLAGS, BUILDKITE_COMMAND_EVAL BUILDKITE_SHELL"
+
+    env_json=$(exported_env "$ENV_JSON" BUILDKITE_COMMAND_EVAL=false)
+
+    [ "$(jq -r 'has("BUILDKITE_GIT_CLONE_FLAGS"), has("BUILDKITE_SHELL")' <<< "$env_json")" = $'false\nfalse' ]
+    [ "$(jq -r '.BUILDKITE_COMMAND_EVAL' <<< "$env_json")" = false ]
+    [ "$(jq -r '.KEEP' <<< "$env_json")" = me ]
+}
+
+@test "ignored_job_env lists the ignored variables the job set" {
+    job_env '{"BUILDKITE_GIT_CLONE_FLAGS":"-v --no-tags","KEEP":"me"}'
+    export BUILDKITE_IGNORED_ENV=BUILDKITE_GIT_CLONE_FLAGS,BUILDKITE_COMMAND_EVAL
+
+    [ "$(ignored_job_env "$ENV_JSON")" = BUILDKITE_GIT_CLONE_FLAGS ]
+
+    unset BUILDKITE_IGNORED_ENV
+    [ -z "$(ignored_job_env "$ENV_JSON")" ]
+}
+
+# --- vm_agent_setting -------------------------------------------------------------------------
+
+@test "vm_agent_setting prints the agent's value" {
+    export BUILDKITE_COMMAND_EVAL=false
+
+    [ "$(vm_agent_setting BUILDKITE_COMMAND_EVAL)" = false ]
+}
+
+@test "vm_agent_setting prefers a non-empty _SUBAGENT value" {
+    export BUILDKITE_REDACTED_VARS='*_TOKEN' BUILDKITE_REDACTED_VARS_SUBAGENT='*_TOKEN,*_PASSWORD'
+    [ "$(vm_agent_setting BUILDKITE_REDACTED_VARS)" = '*_TOKEN,*_PASSWORD' ]
+
+    export BUILDKITE_REDACTED_VARS_SUBAGENT=''
+    [ "$(vm_agent_setting BUILDKITE_REDACTED_VARS)" = '*_TOKEN' ]
+}
+
+@test "vm_agent_setting passes an empty agent value on, and fails for an unset one" {
+    export BUILDKITE_ALLOWED_PLUGINS=''
+    run vm_agent_setting BUILDKITE_ALLOWED_PLUGINS
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+
+    run vm_agent_setting BUILDKITE_COMMAND_EVAL
+    [ "$status" -eq 1 ]
+}
+
 @test "job_env_exports leaves out names a shell cannot export" {
     job_env '{"GOOD_1":"a","bad-name":"b","1BAD":"c","has space":"d","_ok":"e"}'
 

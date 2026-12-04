@@ -207,6 +207,86 @@ assert_torn_down() {
     assert_job_env BUILDKITE_PLUGINS_ENABLED true
 }
 
+@test "job values the agent ignored do not reach the VM" {
+    # The agent protects these from jobs. It runs the bootstrap with its own values and lists the
+    # job's in BUILDKITE_IGNORED_ENV, but leaves the job's in BUILDKITE_ENV_JSON_FILE.
+    set_job_env BUILDKITE_GIT_CLONE_FLAGS "-v --no-tags"
+    set_job_env BUILDKITE_COMMAND_EVAL true
+    export BUILDKITE_IGNORED_ENV=BUILDKITE_GIT_CLONE_FLAGS,BUILDKITE_COMMAND_EVAL
+    export BUILDKITE_GIT_CLONE_FLAGS="-v --single-branch" BUILDKITE_COMMAND_EVAL=false
+
+    run "$BOOTSTRAP"
+
+    [ "$status" -eq 0 ]
+    assert_output_contains "Not passing the job's BUILDKITE_GIT_CLONE_FLAGS to the VM"
+    assert_output_contains "Not passing the job's BUILDKITE_COMMAND_EVAL to the VM"
+    refute_job_env_prefix BUILDKITE_GIT_CLONE_FLAGS
+    assert_job_env BUILDKITE_COMMAND_EVAL false
+}
+
+@test "the proxy agent's command eval, allow lists, redaction and endpoint reach the VM" {
+    export BUILDKITE_COMMAND_EVAL=false
+    export BUILDKITE_ALLOWED_REPOSITORIES='^https://github\.com/example/.*$'
+    export BUILDKITE_ALLOWED_PLUGINS='^docker#'
+    export BUILDKITE_REDACTED_VARS='*_TOKEN,*_SECRET,EXAMPLE_*'
+    export BUILDKITE_AGENT_ENDPOINT=https://agent-edge.buildkite.com/v3
+
+    run "$BOOTSTRAP"
+
+    [ "$status" -eq 0 ]
+    assert_job_env BUILDKITE_COMMAND_EVAL false
+    assert_job_env BUILDKITE_ALLOWED_REPOSITORIES '^https://github\.com/example/.*$'
+    assert_job_env BUILDKITE_ALLOWED_PLUGINS '^docker#'
+    assert_job_env BUILDKITE_REDACTED_VARS '*_TOKEN,*_SECRET,EXAMPLE_*'
+    assert_job_env BUILDKITE_AGENT_ENDPOINT https://agent-edge.buildkite.com/v3
+}
+
+@test "a job cannot replace the proxy agent's settings for the VM" {
+    export BUILDKITE_COMMAND_EVAL=false BUILDKITE_REDACTED_VARS='*_TOKEN,*_SECRET'
+    set_job_env BUILDKITE_COMMAND_EVAL true
+    set_job_env BUILDKITE_REDACTED_VARS ""
+
+    run "$BOOTSTRAP"
+
+    [ "$status" -eq 0 ]
+    assert_job_env BUILDKITE_COMMAND_EVAL false
+    assert_job_env BUILDKITE_REDACTED_VARS '*_TOKEN,*_SECRET'
+}
+
+@test "settings the proxy agent leaves unset do not reach the VM" {
+    run "$BOOTSTRAP"
+
+    [ "$status" -eq 0 ]
+    refute_job_env_prefix BUILDKITE_COMMAND_EVAL
+    refute_job_env_prefix BUILDKITE_ALLOWED_PLUGINS
+}
+
+@test "a _SUBAGENT setting replaces the proxy agent's for the VM" {
+    export BUILDKITE_REDACTED_VARS='*_TOKEN'
+    export BUILDKITE_REDACTED_VARS_SUBAGENT='*_TOKEN,*_PASSWORD,ANDROID_KEYSTORE_*'
+
+    run "$BOOTSTRAP"
+
+    [ "$status" -eq 0 ]
+    assert_job_env BUILDKITE_REDACTED_VARS '*_TOKEN,*_PASSWORD,ANDROID_KEYSTORE_*'
+}
+
+@test "a job environment as agent 4.15 writes it reaches the VM without the ignored values" {
+    jq --arg id "$BUILDKITE_JOB_ID" '.BUILDKITE_JOB_ID = $id' "$BATS_TEST_DIRNAME/fixtures/agent-4.15-job-env.json" > "$BUILDKITE_ENV_JSON_FILE"
+    export BUILDKITE_IGNORED_ENV=BUILDKITE_GIT_CLONE_FLAGS
+    export BUILDKITE_GIT_CLONE_FLAGS="-v --single-branch" BUILDKITE_COMMAND_EVAL=false
+
+    run "$BOOTSTRAP"
+
+    [ "$status" -eq 0 ]
+    assert_job_env BUILDKITE_COMMAND 'echo "$ORKA_EMULATOR_ADB"'
+    assert_job_env BUILDKITE_REPO https://github.com/example/android-tests.git
+    assert_job_env BUILDKITE_ALLOWED_REPOSITORIES '^https://github\.com/example/.*$'
+    assert_job_env BUILDKITE_COMMAND_EVAL false
+    assert_job_env BUILDKITE_AGENT_ACCESS_TOKEN agent-token
+    refute_job_env_prefix BUILDKITE_GIT_CLONE_FLAGS
+}
+
 @test "variables a shell cannot export still reach the VM" {
     set_job_env ORG_GRADLE_PROJECT_android.injected.signing.store.file '/tmp/release key.jks'
     set_job_env "not-a-shell-name" "it's \$(touch $STUB_DIR/pwned)"

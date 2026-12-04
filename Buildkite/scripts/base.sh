@@ -103,6 +103,61 @@ JOB_ENV_REJECTED_PATTERN='^(ORKA_ENDPOINT|ORKA_TOKEN|.+_SUBAGENT)$'
 # Names that change where the Orka CLI connects, or what it logs or writes.
 JOB_ENV_CLI_PATTERN='^((HTTPS?|ALL|NO)_PROXY|(https?|all|no)_proxy|SSL_CERT_(FILE|DIR)|GODEBUG|KUBECONFIG)$'
 
+# Settings of the proxy's agent that bootstrap.sh passes to the VM's agent, on top of the job's
+# environment. The agent gives these to the bootstrap in its own environment, not in
+# BUILDKITE_ENV_JSON_FILE, so without this the VM's agent would run with its defaults: the proxy's
+# --no-command-eval, allowed repositories and plugins, and redacted variables would not apply to
+# the job. <NAME>_SUBAGENT, set on the proxy agent, replaces a setting for the VM.
+VM_AGENT_SETTINGS=(
+    BUILDKITE_AGENT_ACCESS_TOKEN
+    BUILDKITE_AGENT_ENDPOINT
+    BUILDKITE_AGENT_DEBUG
+    BUILDKITE_BUILD_PATH
+    BUILDKITE_HOOKS_PATH
+    BUILDKITE_PLUGINS_PATH
+    BUILDKITE_PLUGINS_ENABLED
+    BUILDKITE_PLUGIN_VALIDATION
+    BUILDKITE_LOCAL_HOOKS_ENABLED
+    BUILDKITE_SSH_KEYSCAN
+    BUILDKITE_COMMAND_EVAL
+    BUILDKITE_ALLOWED_REPOSITORIES
+    BUILDKITE_ALLOWED_PLUGINS
+    BUILDKITE_REDACTED_VARS
+)
+
+# Prints the value the VM's agent gets for <name>, one of VM_AGENT_SETTINGS: <name>_SUBAGENT's if
+# that is set and not empty, otherwise the proxy agent's own. Fails when neither is set.
+#
+# Usage: vm_agent_setting <name>
+function vm_agent_setting {
+    local name="$1" override="${1}_SUBAGENT"
+
+    if [[ -n "${!override-}" ]]; then
+        printf '%s\n' "${!override}"
+    elif [[ -n "${!name+set}" ]]; then
+        printf '%s\n' "${!name}"
+    else
+        return 1
+    fi
+}
+
+# jq definitions for the job's environment. without_ignored removes the variables the agent lists
+# in BUILDKITE_IGNORED_ENV, passed as $ignored: job values for variables the agent protects, such
+# as BUILDKITE_COMMAND_EVAL or BUILDKITE_GIT_CLONE_FLAGS. The agent runs the bootstrap with its own
+# values for those, but BUILDKITE_ENV_JSON_FILE still holds the job's.
+# shellcheck disable=SC2016 # jq variables, not shell ones.
+JOB_ENV_JQ_DEFS='def without_ignored($ignored): del(.[$ignored | splits("[,\\s]+") | select(length > 0)]);'
+
+# Prints, one per line, the variables in <env-json-file> that the agent ignored (see
+# JOB_ENV_JQ_DEFS), so the bootstrap can say they do not reach the VM.
+#
+# Usage: ignored_job_env <env-json-file>
+function ignored_job_env {
+    jq -r --arg ignored "${BUILDKITE_IGNORED_ENV-}" "$JOB_ENV_JQ_DEFS"'
+        keys - (without_ignored($ignored) | keys) | .[]
+    ' "$1"
+}
+
 # Fails unless BUILDKITE_ENV_JSON_FILE names a readable file holding a JSON object. Agents 3.82.0
 # and later write the job's environment there. The proxy does not read BUILDKITE_ENV_FILE: its
 # KEY="value" lines are quoted for Go, not for a shell, and since agent 4.0 the file starts with
@@ -171,17 +226,19 @@ function drop_job_cli_env {
 }
 
 # Prints one 'export NAME=value' line per variable of the job's environment. Starts from
-# <env-json-file> and applies each NAME=value argument on top, so arguments win. jq's @sh
-# single-quotes every value, so bash takes it as is: '$' and '`' are not expanded and newlines are
-# kept. Names a shell cannot export are left out; job_env_script passes them another way.
+# <env-json-file> without the variables the agent ignored (see JOB_ENV_JQ_DEFS), and applies each
+# NAME=value argument on top, so arguments win. jq's @sh single-quotes every value, so bash takes
+# it as is: '$' and '`' are not expanded and newlines are kept. Names a shell cannot export are
+# left out; job_env_script passes them another way.
 #
 # Usage: job_env_exports <env-json-file> [NAME=value]...
 function job_env_exports {
     local env_json_file="$1"
     shift
 
-    jq -r --arg pattern "$JOB_ENV_NAME_PATTERN" '
-        . + ($ARGS.positional | map(index("=") as $i | {key: .[:$i], value: .[$i + 1:]}) | from_entries)
+    jq -r --arg pattern "$JOB_ENV_NAME_PATTERN" --arg ignored "${BUILDKITE_IGNORED_ENV-}" "$JOB_ENV_JQ_DEFS"'
+        without_ignored($ignored)
+        + ($ARGS.positional | map(index("=") as $i | {key: .[:$i], value: .[$i + 1:]}) | from_entries)
         | to_entries[]
         | select(.key | test($pattern))
         | "export \(.key)=\(.value | tostring | @sh)"
@@ -206,8 +263,8 @@ function job_env_script {
         return 1
     fi
 
-    if ! others=$(jq -r --arg pattern "$JOB_ENV_NAME_PATTERN" '
-        [to_entries[] | select(.key | test($pattern) | not) | "\(.key)=\(.value | tostring)" | @sh] | join(" ")
+    if ! others=$(jq -r --arg pattern "$JOB_ENV_NAME_PATTERN" --arg ignored "${BUILDKITE_IGNORED_ENV-}" "$JOB_ENV_JQ_DEFS"'
+        [without_ignored($ignored) | to_entries[] | select(.key | test($pattern) | not) | "\(.key)=\(.value | tostring)" | @sh] | join(" ")
     ' "$env_json_file"); then
         echo "Unable to read the job's environment from $env_json_file." >&2
         return 1
