@@ -193,42 +193,34 @@ function validate_emulator_configs {
 
 # Prints the name of the job's <index>th emulator, <vm>-emu-<index>. Names are capped at 63
 # characters and a VM name can already be 63, so a name that would be longer gives up characters
-# from the end of the ORKA_VM_NAME_PREFIX part and keeps the suffix --generate-name added, which is
-# what makes it unique. When that suffix cannot be found, such as when Orka shortened a long
-# prefix, the name keeps the end of the VM name instead, where the generated characters are.
+# from the end of the ORKA_VM_NAME_PREFIX part and keeps the VM name's last part, the job's suffix
+# from vm_name_for_job, which is what makes it unique. A VM name without a dash keeps its end.
 #
-# Usage: emulator_name <vm-name> <index> [<vm-name-prefix>]
+# Usage: emulator_name <vm-name> <index>
 function emulator_name {
-    local vm_name="$1" index="$2" vm_prefix="${3-}"
-    local suffix="-emu-${index}" generated head keep name
+    local vm_name="$1" index="$2"
+    local suffix="-emu-${index}" job_part head keep name
 
     if (( ${#vm_name} + ${#suffix} <= EMULATOR_NAME_MAX_LENGTH )); then
         printf '%s\n' "${vm_name}${suffix}"
         return 0
     fi
 
-    if [[ -n "$vm_prefix" && "$vm_name" == "$vm_prefix"?* ]]; then
-        generated="${vm_name:${#vm_prefix}}"
-    elif [[ "$vm_name" == *-* ]]; then
-        generated="-${vm_name##*-}"
-    else
-        generated="$vm_name"
-    fi
-
     keep=$((EMULATOR_NAME_MAX_LENGTH - ${#suffix}))
-    if (( ${#generated} >= keep )); then
+    job_part="-${vm_name##*-}"
+    if [[ "$vm_name" != *-* ]] || (( ${#job_part} >= keep )); then
         head=""
-        generated="${vm_name:$((${#vm_name} - keep))}"
+        job_part="${vm_name:$((${#vm_name} - keep))}"
     else
-        head="${vm_name:0:$((${#vm_name} - ${#generated}))}"
-        head="${head:0:$((keep - ${#generated}))}"
+        head="${vm_name:0:$((${#vm_name} - ${#job_part}))}"
+        head="${head:0:$((keep - ${#job_part}))}"
     fi
 
     while [[ "$head" == *- ]]; do
         head="${head%-}"
     done
 
-    name="${head}${generated}"
+    name="${head}${job_part}"
     while [[ "$name" == -* ]]; do
         name="${name#-}"
     done
@@ -267,7 +259,7 @@ function start_emulator_deploys {
     index=0
     for config in "$@"; do
         index=$((index + 1))
-        names+=("$(emulator_name "$vm_name" "$index" "${ORKA_VM_NAME_PREFIX-}")")
+        names+=("$(emulator_name "$vm_name" "$index")")
     done
     printf '%s\n' "${names[@]}" > "$dir/names"
 

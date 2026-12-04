@@ -27,6 +27,57 @@ function buildkite-hook {
   fi
 }
 
+# VM names are Kubernetes object names: at most 63 characters.
+VM_NAME_MAX_LENGTH=63
+
+# Prints the name of the job's VM: <prefix>-<the first 10 hex characters of the job ID's SHA-256>.
+# The proxy names the VM itself, instead of 'orka vm deploy --generate-name', so it can record the
+# name before the deploy starts and pre-exit can delete a VM whose deploy a cancel interrupted. The
+# suffix comes from the job ID, which Buildkite never reuses (a retry is a new job), so the name
+# cannot be another job's VM. A long prefix gives up characters from its end to fit 63 characters.
+#
+# Usage: vm_name_for_job <prefix> <job-id>
+function vm_name_for_job {
+    local prefix="$1" job_id="$2" digest suffix
+
+    if [[ -z "$job_id" ]]; then
+        echo "BUILDKITE_JOB_ID is not set, so the VM cannot be named after the job." >&2
+        return 1
+    fi
+
+    if command -v sha256sum > /dev/null; then
+        digest=$(printf '%s' "$job_id" | sha256sum)
+    else
+        digest=$(printf '%s' "$job_id" | shasum -a 256)
+    fi
+    suffix="-${digest:0:10}"
+
+    prefix="${prefix:0:$((VM_NAME_MAX_LENGTH - ${#suffix}))}"
+    while [[ "$prefix" == *- ]]; do
+        prefix="${prefix%-}"
+    done
+
+    printf '%s%s\n' "$prefix" "$suffix"
+}
+
+# Succeeds when Orka has no VM with this name. Fails when it has one, or when the VMs cannot be
+# listed. Reads the JSON list rather than the wording of an error.
+#
+# Usage: vm_absent <vm-name>
+function vm_absent {
+    local vms
+
+    if ! vms=$(orka vm list -o json 2>/dev/null); then
+        return 1
+    fi
+
+    if [[ -z "$vms" ]]; then
+        return 0
+    fi
+
+    jq -e --arg name "$1" '(. // []) | (if type == "array" then . else [.] end) | all(.name != $name)' <<< "$vms" > /dev/null
+}
+
 function valid_ip {
     local ip=${1-}
 

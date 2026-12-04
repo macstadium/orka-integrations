@@ -34,6 +34,9 @@ setup() {
     export ORKA_TOKEN=proxy-token
     export ORKA_CONFIG_NAME=buildkite
     export ORKA_STUB_EMC_JSON='[{"name":"pixel8-api36"},{"name":"tablet-api35"}]'
+
+    # The name bootstrap.sh gives this job's VM. base.bats checks vm_name_for_job itself.
+    VM_NAME=$(bash -c 'source "$1/base.sh"; vm_name_for_job buildkite-agent "$2"' _ "$SCRIPTS_DIR" "$BUILDKITE_JOB_ID")
 }
 
 teardown() {
@@ -66,7 +69,7 @@ refute_job_env_prefix() {
 # Fails unless the VM was deleted, which deletes its emulators, and nothing was left to delete by
 # name.
 assert_torn_down() {
-    assert_orka_called vm delete buildkite-agent-x7k2p
+    assert_orka_called vm delete "$VM_NAME"
     refute_orka_called emulator delete
     [ ! -e "/tmp/$BUILDKITE_JOB_ID-emulators" ]
 }
@@ -225,7 +228,7 @@ assert_torn_down() {
 
     [ "$status" -eq 0 ]
     refute_orka_called emulator
-    assert_orka_called vm deploy buildkite-agent --config buildkite --generate-name -o json
+    assert_orka_called vm deploy "$VM_NAME" --config buildkite -o json
     assert_job_env BUILDKITE_JOB_ID "$BUILDKITE_JOB_ID"
     refute_job_env_prefix ORKA_EMULATOR_
     assert_torn_down
@@ -271,8 +274,8 @@ assert_torn_down() {
     [ "$status" -eq 0 ]
     assert_output_contains "~~~ Planning Android emulators"
     assert_output_contains "~~~ Waiting for Android emulators"
-    assert_orka_called emulator deploy buildkite-agent-x7k2p-emu-1 --vm buildkite-agent-x7k2p --config pixel8-api36 --timeout 10 -o json
-    assert_orka_called emulator deploy buildkite-agent-x7k2p-emu-2 --vm buildkite-agent-x7k2p --config tablet-api35 --timeout 10 -o json
+    assert_orka_called emulator deploy "$VM_NAME-emu-1" --vm "$VM_NAME" --config pixel8-api36 --timeout 10 -o json
+    assert_orka_called emulator deploy "$VM_NAME-emu-2" --vm "$VM_NAME" --config tablet-api35 --timeout 10 -o json
     assert_job_env ORKA_EMULATOR_COUNT 2
     assert_job_env ORKA_EMULATOR_ADB 192.168.64.10:5556
     assert_job_env ORKA_EMULATOR_ADB_TARGETS 192.168.64.10:5556,192.168.64.10:5558
@@ -287,7 +290,7 @@ assert_torn_down() {
     run "$BOOTSTRAP"
 
     [ "$status" -eq 0 ]
-    assert_orka_called emulator deploy buildkite-agent-x7k2p-emu-1 --vm buildkite-agent-x7k2p --config pixel8-api36 --timeout 25 -o json
+    assert_orka_called emulator deploy "$VM_NAME-emu-1" --vm "$VM_NAME" --config pixel8-api36 --timeout 25 -o json
 }
 
 @test "an unknown config fails the job before the VM deploys" {
@@ -334,13 +337,55 @@ assert_torn_down() {
     assert_torn_down
 }
 
+@test "the VM is named after the job before it deploys" {
+    run "$BOOTSTRAP"
+
+    [ "$status" -eq 0 ]
+    [[ "$VM_NAME" =~ ^buildkite-agent-[0-9a-f]{10}$ ]]
+    assert_output_contains "Deploying VM '$VM_NAME'"
+    refute_orka_called vm deploy "$VM_NAME" --config buildkite --generate-name
+}
+
+@test "a job cancelled while its VM deploys still deletes the VM" {
+    export ORKA_STUB_VM_DEPLOY_SLEEP=30
+
+    # The agent signals the bootstrap's process group, which stops the orka CLI too. Job control
+    # gives the bootstrap its own group.
+    set -m
+    "$BOOTSTRAP" > "$WORK/bootstrap.log" 2>&1 3>&- &
+    pid=$!
+    set +m
+    wait_for_orka_call vm deploy
+
+    SECONDS=0
+    kill -TERM -- "-$pid"
+    status=0
+    wait "$pid" || status=$?
+
+    [ "$status" -eq 143 ]
+    [ "$SECONDS" -lt 10 ]
+    assert_orka_called vm delete "$VM_NAME"
+}
+
+@test "a failed VM deploy fails the job, and pre-exit finds no VM to delete" {
+    export ORKA_STUB_VM_DEPLOY_EXIT=1
+    export ORKA_STUB_VM_DELETE_EXIT=1
+
+    run "$BOOTSTRAP"
+
+    [ "$status" -eq 1 ]
+    assert_output_contains "VM deploy failed"
+    assert_orka_called vm delete "$VM_NAME"
+    assert_output_contains "No VM '$VM_NAME' to delete"
+}
+
 # --- pre-exit ---------------------------------------------------------------------------------
 
 # Records a VM with one emulator for this job, as bootstrap.sh does.
 record_vm_with_emulator() {
-    echo buildkite-agent-x7k2p > "/tmp/$BUILDKITE_JOB_ID-connection-info"
+    echo "$VM_NAME" > "/tmp/$BUILDKITE_JOB_ID-connection-info"
     mkdir -p "/tmp/$BUILDKITE_JOB_ID-emulators"
-    echo buildkite-agent-x7k2p-emu-1 > "/tmp/$BUILDKITE_JOB_ID-emulators/names"
+    echo "$VM_NAME-emu-1" > "/tmp/$BUILDKITE_JOB_ID-emulators/names"
 }
 
 @test "pre-exit deletes only the VM, which deletes its emulators" {
@@ -354,14 +399,38 @@ record_vm_with_emulator() {
 
 @test "pre-exit deletes the emulators by name when the VM delete fails, and fails" {
     export ORKA_STUB_VM_DELETE_EXIT=1
+    export ORKA_STUB_VM_LIST_JSON="[{\"name\":\"$VM_NAME\"}]"
     record_vm_with_emulator
 
     run bash -c 'set -euo pipefail; source "$1"' _ "$BUILDKITE_HOOKS_PATH/pre-exit"
 
     [ "$status" -eq 1 ]
-    assert_orka_called vm delete buildkite-agent-x7k2p
-    assert_orka_called emulator delete buildkite-agent-x7k2p-emu-1
+    assert_orka_called vm delete "$VM_NAME"
+    assert_orka_called emulator delete "$VM_NAME-emu-1"
     [ ! -e "/tmp/$BUILDKITE_JOB_ID-emulators" ]
+}
+
+@test "pre-exit succeeds when the recorded VM was never created" {
+    export ORKA_STUB_VM_DELETE_EXIT=1
+    export ORKA_STUB_VM_LIST_JSON='[{"name":"another-jobs-vm"}]'
+    echo "$VM_NAME" > "/tmp/$BUILDKITE_JOB_ID-connection-info"
+
+    run bash -c 'set -euo pipefail; source "$1"' _ "$BUILDKITE_HOOKS_PATH/pre-exit"
+
+    [ "$status" -eq 0 ]
+    assert_output_contains "No VM '$VM_NAME' to delete"
+    refute_orka_called emulator delete
+}
+
+@test "pre-exit fails when the VM delete fails and the VMs cannot be listed" {
+    export ORKA_STUB_VM_DELETE_EXIT=1
+    export ORKA_STUB_VM_LIST_EXIT=1
+    record_vm_with_emulator
+
+    run bash -c 'set -euo pipefail; source "$1"' _ "$BUILDKITE_HOOKS_PATH/pre-exit"
+
+    [ "$status" -eq 1 ]
+    assert_orka_called emulator delete "$VM_NAME-emu-1"
 }
 
 @test "pre-exit works from a hooks directory away from the scripts" {

@@ -23,8 +23,14 @@ vm_delete_failed=0
 if [[ -f "$CONNECTION_INFO_FILE" ]]; then
     vm_name=$(<"$CONNECTION_INFO_FILE")
 
+    # bootstrap.sh records the name before the deploy starts, so the VM may never have existed: the
+    # deploy failed, or a cancel stopped it before Orka created the VM.
     if ! orka vm delete "$vm_name"; then
-        vm_delete_failed=1
+        if vm_absent "$vm_name"; then
+            echo "No VM '$vm_name' to delete: the job ended before Orka created it."
+        else
+            vm_delete_failed=1
+        fi
     fi
 fi
 

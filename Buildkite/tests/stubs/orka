@@ -6,7 +6,11 @@
 #   ORKA_STUB_EMC_JSON             output of 'emulator-config list' (default: [])
 #   ORKA_STUB_EMC_ERROR            makes 'emulator-config list' print this to stderr and fail
 #   ORKA_STUB_EMULATOR_DELETE_EXIT exit status of 'emulator delete' (default: 0)
+#   ORKA_STUB_VM_DEPLOY_EXIT       makes 'vm deploy' print an error and exit with this status
+#   ORKA_STUB_VM_DEPLOY_SLEEP      seconds 'vm deploy' takes
 #   ORKA_STUB_VM_DELETE_EXIT       exit status of 'vm delete' (default: 0)
+#   ORKA_STUB_VM_LIST_JSON         output of 'vm list -o json' (default: [])
+#   ORKA_STUB_VM_LIST_EXIT         makes 'vm list' fail with this status
 #   $STUB_DIR/deploy-<config>.out    replaces the default 'emulator deploy' output for <config>
 #   $STUB_DIR/deploy-<config>.err    printed to stderr by 'emulator deploy' for <config>
 #   $STUB_DIR/deploy-<config>.exit   exit status of 'emulator deploy' for <config>
@@ -66,10 +70,23 @@ case "${1-} ${2-}" in
     exit "${ORKA_STUB_EMULATOR_DELETE_EXIT:-0}"
     ;;
 "vm deploy")
-    echo '[{"name":"buildkite-agent-x7k2p","ip":"10.221.188.11","ssh":8822}]'
+    if [[ -n "${ORKA_STUB_VM_DEPLOY_SLEEP-}" ]]; then
+        sleep "$ORKA_STUB_VM_DEPLOY_SLEEP"
+    fi
+    if [[ -n "${ORKA_STUB_VM_DEPLOY_EXIT-}" ]]; then
+        echo "Error: VM $3 could not be deployed" >&2
+        exit "$ORKA_STUB_VM_DEPLOY_EXIT"
+    fi
+    printf '[{"name":"%s","ip":"10.221.188.11","ssh":8822}]\n' "$3"
     ;;
 "vm delete")
     exit "${ORKA_STUB_VM_DELETE_EXIT:-0}"
+    ;;
+"vm list")
+    if [[ -n "${ORKA_STUB_VM_LIST_EXIT-}" ]]; then
+        exit "$ORKA_STUB_VM_LIST_EXIT"
+    fi
+    printf '%s\n' "${ORKA_STUB_VM_LIST_JSON-[]}"
     ;;
 esac
 

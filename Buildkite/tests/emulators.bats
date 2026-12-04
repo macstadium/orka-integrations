@@ -157,65 +157,58 @@ deploy_emulators() {
 # --- emulator_name ----------------------------------------------------------------------------
 
 @test "emulator_name appends -emu-<n> to a short VM name" {
-    [ "$(emulator_name buildkite-agent-x7k2p 1 buildkite-agent)" = "buildkite-agent-x7k2p-emu-1" ]
-    [ "$(emulator_name buildkite-agent-x7k2p 12 buildkite-agent)" = "buildkite-agent-x7k2p-emu-12" ]
+    [ "$(emulator_name buildkite-agent-fa66239b7e 1)" = "buildkite-agent-fa66239b7e-emu-1" ]
+    [ "$(emulator_name buildkite-agent-fa66239b7e 12)" = "buildkite-agent-fa66239b7e-emu-12" ]
 }
 
-@test "emulator_name shortens the prefix of a 63-character VM name and keeps the generated suffix" {
-    prefix="ios-and-android-integration-tests-for-the-mobile-team-a"
-    vm="${prefix}-x7k2p"
-    [ "${#vm}" -eq 61 ]
-    prefix="${prefix}bc"
-    vm="${prefix}-x7k2p"
+@test "emulator_name shortens the prefix of a 63-character VM name and keeps the job's suffix" {
+    vm="ios-and-android-integration-tests-for-the-mobile-tea-fa66239b7e"
     [ "${#vm}" -eq 63 ]
 
-    name=$(emulator_name "$vm" 1 "$prefix")
+    name=$(emulator_name "$vm" 1)
 
     [ "${#name}" -eq 63 ]
-    [ "$name" = "ios-and-android-integration-tests-for-the-mobile-te-x7k2p-emu-1" ]
+    [ "$name" = "ios-and-android-integration-tests-for-the-mobi-fa66239b7e-emu-1" ]
 }
 
 @test "emulator_name keeps names within 63 characters for multi-digit indexes" {
-    prefix="$(printf 'a%.0s' {1..57})"
-    vm="${prefix}-x7k2p"
+    vm="$(printf 'a%.0s' {1..52})-fa66239b7e"
 
-    name=$(emulator_name "$vm" 10 "$prefix")
+    name=$(emulator_name "$vm" 10)
 
     [ "${#name}" -eq 63 ]
-    [[ "$name" == *-x7k2p-emu-10 ]]
+    [[ "$name" == *-fa66239b7e-emu-10 ]]
 }
 
 @test "emulator_name never leaves a double dash where it shortens" {
-    # The cut falls right after the dash at position 51.
-    prefix="$(printf 'b%.0s' {1..50})-cccccc"
-    vm="${prefix}-x7k2p"
+    # The cut falls right after the dash at position 46.
+    vm="$(printf 'b%.0s' {1..45})-cccccc-fa66239b7e"
     [ "${#vm}" -eq 63 ]
 
-    name=$(emulator_name "$vm" 1 "$prefix")
+    name=$(emulator_name "$vm" 1)
 
-    [ "$name" = "$(printf 'b%.0s' {1..50})-x7k2p-emu-1" ]
+    [ "$name" = "$(printf 'b%.0s' {1..45})-fa66239b7e-emu-1" ]
 }
 
-@test "emulator_name falls back to the text after the last dash when the prefix does not match" {
-    vm="$(printf 'c%.0s' {1..57})-x7k2p"
+@test "emulator_name gives two jobs with the same long prefix different names" {
+    prefix="$(printf 'd%.0s' {1..52})"
 
-    name=$(emulator_name "$vm" 1 "some-other-prefix")
+    name_1=$(emulator_name "${prefix}-fa66239b7e" 1)
+    name_2=$(emulator_name "${prefix}-9ca6731c07" 1)
 
-    [ "${#name}" -eq 63 ]
-    [[ "$name" == *-x7k2p-emu-1 ]]
+    [ "${#name_1}" -eq 63 ]
+    [ "$name_1" != "$name_2" ]
 }
 
-@test "emulator_name keeps the end of a long VM name without a dash or the prefix" {
-    # Orka shortened a long prefix without dashes, so neither the prefix nor a dash marks the suffix.
+@test "emulator_name keeps the end of a long VM name without a dash" {
     long="$(printf 'a%.0s' {1..58})"
 
-    name_1=$(emulator_name "${long}b1234" 1 "${long}aaaa")
-    name_2=$(emulator_name "${long}c9876" 1 "${long}aaaa")
+    name_1=$(emulator_name "${long}b1234" 1)
+    name_2=$(emulator_name "${long}c9876" 1)
 
     [ "${#name_1}" -eq 63 ]
     [[ "$name_1" == *b1234-emu-1 ]]
     [[ "$name_2" == *c9876-emu-1 ]]
-    [ "$name_1" != "$name_2" ]
 }
 
 # --- deploy, wait, and export -----------------------------------------------------------------

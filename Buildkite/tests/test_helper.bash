@@ -16,6 +16,7 @@ common_setup() {
 
     unset ORKA_EMULATOR_CONFIGS ORKA_EMULATOR_DEPLOY_TIMEOUT ORKA_VM_NAME_PREFIX
     unset ORKA_STUB_EMC_JSON ORKA_STUB_EMC_ERROR ORKA_STUB_EMULATOR_DELETE_EXIT ORKA_STUB_VM_DELETE_EXIT SSH_STUB_EXIT SSH_STUB_SLEEP
+    unset ORKA_STUB_VM_DEPLOY_EXIT ORKA_STUB_VM_DEPLOY_SLEEP ORKA_STUB_VM_LIST_JSON ORKA_STUB_VM_LIST_EXIT
     unset HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy SSL_CERT_FILE SSL_CERT_DIR GODEBUG KUBECONFIG
 }
 
@@ -85,6 +86,19 @@ refute_output_contains() {
         echo "$output" >&2
         return 1
     fi
+}
+
+# Waits up to 10 seconds for an orka stub call that starts with these arguments.
+wait_for_orka_call() {
+    local tries=0
+    while ! grep -q -- "^$*" "$ORKA_STUB_LOG"; do
+        tries=$((tries + 1))
+        if (( tries > 100 )); then
+            echo "timed out waiting for 'orka $*'" >&2
+            return 1
+        fi
+        sleep 0.1
+    done
 }
 
 # Waits up to 10 seconds for a file to appear.

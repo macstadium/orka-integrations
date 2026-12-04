@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 #
-# Unit tests for the job environment functions in scripts/base.sh.
+# Unit tests for the VM naming and job environment functions in scripts/base.sh.
 
 load test_helper
 
@@ -25,6 +25,61 @@ exported_env() {
     local exports
     exports=$(job_env_exports "$@") || return
     env -i PATH="$PATH" bash -c "$exports"$'\n''jq -n env'
+}
+
+# --- vm_name_for_job -------------------------------------------------------------------------
+
+@test "vm_name_for_job appends 10 hex characters of the job ID's SHA-256" {
+    [ "$(vm_name_for_job buildkite-agent 0193a4e2-5c7f-7b1e-9a3d-2f6e8c1b7a90)" = "buildkite-agent-fa66239b7e" ]
+}
+
+@test "vm_name_for_job gives different jobs different names" {
+    [ "$(vm_name_for_job buildkite-agent 0193a4e2-5c7f-7b1e-9a3d-2f6e8c1b7a91)" = "buildkite-agent-9ca6731c07" ]
+}
+
+@test "vm_name_for_job shortens a long prefix to fit 63 characters, without a dash before the suffix" {
+    # The 52nd character, the last one kept, is a dash.
+    prefix="ios-and-android-integration-tests-for-the-mobile-te-am-ok1"
+
+    name=$(vm_name_for_job "$prefix" 0193a4e2-5c7f-7b1e-9a3d-2f6e8c1b7a90)
+
+    [ "$name" = "ios-and-android-integration-tests-for-the-mobile-te-fa66239b7e" ]
+
+    name=$(vm_name_for_job "ios-and-android-integration-tests-for-the-mobile-team-ok1" 0193a4e2-5c7f-7b1e-9a3d-2f6e8c1b7a90)
+
+    [ "${#name}" -eq 63 ]
+}
+
+@test "vm_name_for_job fails without a job ID" {
+    run vm_name_for_job buildkite-agent ""
+
+    [ "$status" -eq 1 ]
+    assert_output_contains "BUILDKITE_JOB_ID is not set"
+}
+
+# --- vm_absent --------------------------------------------------------------------------------
+
+@test "vm_absent succeeds when no VM has the name" {
+    export ORKA_STUB_VM_LIST_JSON='[{"name":"another-jobs-vm"}]'
+    vm_absent buildkite-agent-fa66239b7e
+
+    export ORKA_STUB_VM_LIST_JSON='[]'
+    vm_absent buildkite-agent-fa66239b7e
+
+    export ORKA_STUB_VM_LIST_JSON='null'
+    vm_absent buildkite-agent-fa66239b7e
+}
+
+@test "vm_absent fails when a VM has the name" {
+    export ORKA_STUB_VM_LIST_JSON='[{"name":"another-jobs-vm"},{"name":"buildkite-agent-fa66239b7e"}]'
+
+    refute vm_absent buildkite-agent-fa66239b7e
+}
+
+@test "vm_absent fails when the VMs cannot be listed" {
+    export ORKA_STUB_VM_LIST_EXIT=1
+
+    refute vm_absent buildkite-agent-fa66239b7e
 }
 
 # --- require_job_env_json ---------------------------------------------------------------------

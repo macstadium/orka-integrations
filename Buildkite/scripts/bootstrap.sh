@@ -82,16 +82,21 @@ fi
 
 echo "~~~ Deploying ephemeral agent"
 
-if ! vm_info=$(orka vm deploy "$ORKA_VM_NAME_PREFIX" --config "$ORKA_CONFIG_NAME" --generate-name -o json 2>&1); then
+if ! vm_name=$(vm_name_for_job "$ORKA_VM_NAME_PREFIX" "${BUILDKITE_JOB_ID-}"); then
+    exit 1
+fi
+
+# Recorded before the deploy starts, so pre-exit deletes the VM even when a cancel stops the deploy
+# after Orka has created it.
+echo "$vm_name" > "$CONNECTION_INFO_FILE"
+
+echo "Deploying VM '$vm_name'"
+if ! vm_info=$(orka vm deploy "$vm_name" --config "$ORKA_CONFIG_NAME" -o json 2>&1); then
     echo "VM deploy failed with $vm_info" 1>&2
     exit 1
 fi
 
-vm_name=$(echo "$vm_info" | jq -r '.[0]|.name')
-
 echo "VM deployed with name '$vm_name'"
-
-echo "$vm_name" > "$CONNECTION_INFO_FILE"
 
 if (( ${#emulator_configs[@]} > 0 )); then
     start_emulator_deploys "$vm_name" "${emulator_configs[@]}"

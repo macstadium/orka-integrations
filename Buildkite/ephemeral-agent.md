@@ -74,7 +74,7 @@ The provided scripts read the following environment variables. Set them on the p
 * `ORKA_TOKEN` - The authentication token to use. Use a service account token, not a personal one, personal tokens expire after one hour and will break a long-running proxy agent. Create one with `orka sa create <name>` and `orka sa token <name>`. Set it only on the proxy agent: a job whose environment sets `ORKA_TOKEN` or `ORKA_ENDPOINT` fails. See [Protect the Orka credentials](#protect-the-orka-credentials).
 * `ORKA_ENDPOINT` - The Orka endpoint. Usually, it is `http://10.221.188.20`
 * `ORKA_CONFIG_NAME` - The name of the VM config to be deployed. This should match the VM config created [earlier](#set-up-an-orka-vm-config-for-the-ephemeral-agents)
-* `ORKA_VM_NAME_PREFIX` - The prefix used to generate the runner VM's name. Defaults to `buildkite-agent`.
+* `ORKA_VM_NAME_PREFIX` - The start of the runner VM's name. The proxy adds a suffix from the Buildkite job ID, as in `buildkite-agent-3f9c1a0b7e`, and shortens a long prefix to keep the name within 63 characters. Defaults to `buildkite-agent`. Because the proxy picks the name before the VM deploys, a job cancelled while its VM is deploying still deletes the VM.
 * `ORKA_VM_USER` - User used to SSH to the VM. Defaults to `admin`.
 * `ORKA_EMULATOR_CONFIGS` - Optional. A comma-separated list of Orka emulator configs to deploy for each job, one Android emulator per entry. Set on the container, it is the default for the queue, and a step's `env:` overrides it. Unset or empty deploys no emulators. See [Android emulators](#android-emulators).
 * `ORKA_EMULATOR_DEPLOY_TIMEOUT` - Minutes to wait for each Android emulator to deploy. Defaults to `10`.
@@ -106,7 +106,7 @@ To keep pipelines from choosing their own Android emulators, add `ORKA_EMULATOR_
 On Orka 4.0 and later, the proxy agent can deploy Android emulators next to each job's VM. A job lists the emulator configs it needs in `ORKA_EMULATOR_CONFIGS`, and the proxy:
 
 1. Checks each name against `orka emulator-config list` before it deploys the VM. An unknown name, two names that would set the same variables (such as `android-37.0` and `android-37-0`), or a cluster without emulator support fails the job, and nothing is left behind.
-2. Deploys the VM, then one emulator per entry, named `<vm-name>-emu-<n>`, while it waits for the VM's SSH. Emulator names are capped at 63 characters, so for a long VM name the part from `ORKA_VM_NAME_PREFIX` is shortened, keeping the characters Orka generated for the VM.
+2. Deploys the VM, then one emulator per entry, named `<vm-name>-emu-<n>`, while it waits for the VM's SSH. Emulator names are capped at 63 characters, so for a long VM name the part from `ORKA_VM_NAME_PREFIX` is shortened, keeping the VM name's job suffix.
 3. Passes the emulators' ADB relay addresses to the job as environment variables.
 4. Deletes the VM, which deletes its emulators, when the job ends, including when it fails, times out, or is cancelled.
 
