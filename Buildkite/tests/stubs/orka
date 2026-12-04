@@ -1,0 +1,76 @@
+#!/bin/bash
+#
+# Fake orka CLI for the bats tests. Logs each call, one line of arguments per call, to
+# $ORKA_STUB_LOG, and answers from environment variables and fixture files in $STUB_DIR:
+#
+#   ORKA_STUB_EMC_JSON             output of 'emulator-config list' (default: [])
+#   ORKA_STUB_EMC_ERROR            makes 'emulator-config list' print this to stderr and fail
+#   ORKA_STUB_EMULATOR_DELETE_EXIT exit status of 'emulator delete' (default: 0)
+#   ORKA_STUB_VM_DELETE_EXIT       exit status of 'vm delete' (default: 0)
+#   $STUB_DIR/deploy-<config>.out    replaces the default 'emulator deploy' output for <config>
+#   $STUB_DIR/deploy-<config>.err    printed to stderr by 'emulator deploy' for <config>
+#   $STUB_DIR/deploy-<config>.exit   exit status of 'emulator deploy' for <config>
+#   $STUB_DIR/deploy-<config>.sleep  seconds 'emulator deploy' takes for <config>
+#
+# By default, emulator <n> of a VM gets relay 192.168.64.10:<5554 + 2n>.
+#
+# Each call also appends the proxy, TLS, GODEBUG and KUBECONFIG variables it sees to
+# $STUB_DIR/orka-env.log.
+
+# Do not hold bats' output descriptor open from background deploys.
+exec 3>&-
+
+printf '%s\n' "$*" >> "$ORKA_STUB_LOG"
+env | grep -E '^((HTTPS?|ALL|NO)_PROXY|(https?|all|no)_proxy|SSL_CERT_(FILE|DIR)|GODEBUG|KUBECONFIG)=' >> "$STUB_DIR/orka-env.log" || true
+
+case "${1-} ${2-}" in
+"emulator-config list")
+    if [[ -n "${ORKA_STUB_EMC_ERROR-}" ]]; then
+        echo "$ORKA_STUB_EMC_ERROR" >&2
+        exit 1
+    fi
+    printf '%s\n' "${ORKA_STUB_EMC_JSON-[]}"
+    ;;
+"emulator deploy")
+    name="$3"
+    shift 3
+    vm=""
+    config=""
+    while (( $# > 0 )); do
+        case "$1" in
+        --vm) vm="$2"; shift 2 ;;
+        --config) config="$2"; shift 2 ;;
+        *) shift ;;
+        esac
+    done
+
+    fixture="$STUB_DIR/deploy-$config"
+    if [[ -f "$fixture.sleep" ]]; then
+        sleep "$(<"$fixture.sleep")"
+    fi
+    if [[ -f "$fixture.err" ]]; then
+        cat "$fixture.err" >&2
+    fi
+    if [[ -f "$fixture.out" ]]; then
+        cat "$fixture.out"
+    elif [[ ! -f "$fixture.exit" ]]; then
+        index="${name##*-}"
+        printf '[{"name":"%s","vm":"%s","status":"Running","platform":"android-36","imageType":"google_apis","deviceProfile":"pixel_8","relayIp":"192.168.64.10","relayPort":%d}]\n' \
+            "$name" "$vm" "$((5554 + 2 * index))"
+    fi
+    if [[ -f "$fixture.exit" ]]; then
+        exit "$(<"$fixture.exit")"
+    fi
+    ;;
+"emulator delete")
+    exit "${ORKA_STUB_EMULATOR_DELETE_EXIT:-0}"
+    ;;
+"vm deploy")
+    echo '[{"name":"buildkite-agent-x7k2p","ip":"10.221.188.11","ssh":8822}]'
+    ;;
+"vm delete")
+    exit "${ORKA_STUB_VM_DELETE_EXIT:-0}"
+    ;;
+esac
+
+exit 0

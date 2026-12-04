@@ -1,6 +1,10 @@
 #!/bin/bash
 
+# Used by the scripts that source this file.
+# shellcheck disable=SC2034
 CONNECTION_INFO_FILE=/tmp/$BUILDKITE_JOB_ID-connection-info
+# shellcheck disable=SC2034
+EMULATOR_STATE_DIR=/tmp/$BUILDKITE_JOB_ID-emulators
 SETTINGS_FILE='/var/buildkite/settings.json'
 
 function buildkite-comment {
@@ -16,6 +20,7 @@ function buildkite-hook {
   echo "~~~ Running $HOOK_LABEL hook"
 
   if [[ -e "$HOOK_SCRIPT_PATH" ]]; then
+    # shellcheck source=/dev/null
     source "$HOOK_SCRIPT_PATH"
   elif [[ "$BUILDKITE_AGENT_DEBUG" == "true" ]]; then
     buildkite-comment "Skipping, no hook script found at: $HOOK_SCRIPT_PATH"
@@ -37,11 +42,145 @@ function valid_ip {
     return 1
 }
 
+# Variable names a shell can export.
+JOB_ENV_NAME_PATTERN='^[A-Za-z_][A-Za-z0-9_]*$'
+
+# Names a job may not set: the Orka credentials, and the _SUBAGENT settings bootstrap.sh applies to
+# the VM's agent.
+JOB_ENV_REJECTED_PATTERN='^(ORKA_ENDPOINT|ORKA_TOKEN|.+_SUBAGENT)$'
+
+# Names that change where the Orka CLI connects, or what it logs or writes.
+JOB_ENV_CLI_PATTERN='^((HTTPS?|ALL|NO)_PROXY|(https?|all|no)_proxy|SSL_CERT_(FILE|DIR)|GODEBUG|KUBECONFIG)$'
+
+# Fails unless BUILDKITE_ENV_JSON_FILE names a readable file holding a JSON object. Agents 3.82.0
+# and later write the job's environment there. The proxy does not read BUILDKITE_ENV_FILE: its
+# KEY="value" lines are quoted for Go, not for a shell, and since agent 4.0 the file starts with
+# bare variable names.
+function require_job_env_json {
+    if [[ -z "${BUILDKITE_ENV_JSON_FILE-}" || ! -r "$BUILDKITE_ENV_JSON_FILE" ]]; then
+        echo "BUILDKITE_ENV_JSON_FILE is not set or not readable. The Orka proxy agent needs Buildkite agent 3.82.0 or later." >&2
+        return 1
+    fi
+
+    if ! jq -e 'type == "object"' "$BUILDKITE_ENV_JSON_FILE" > /dev/null 2>&1; then
+        echo "BUILDKITE_ENV_JSON_FILE ($BUILDKITE_ENV_JSON_FILE) does not hold a JSON object." >&2
+        return 1
+    fi
+}
+
+# Fails when the job's environment sets ORKA_ENDPOINT, ORKA_TOKEN, or a *_SUBAGENT setting. A job
+# that could set ORKA_ENDPOINT could have the proxy send its token to a server the job controls, and
+# the _SUBAGENT settings would let it turn on plugins or local hooks the proxy agent turns off.
+# Agents that list the credentials in protected-environment-variables drop them from the job's
+# environment, so those jobs are not rejected for them. The error names the variables, never their
+# values.
+#
+# Usage: reject_protected_env <env-json-file>
+function reject_protected_env {
+    local found
+
+    if ! found=$(jq -r --arg pattern "$JOB_ENV_REJECTED_PATTERN" '
+        [keys[] | select(test($pattern))]
+        | if length > 1 then (.[:-1] | join(", ")) + " and " + .[-1] else join("") end
+    ' "$1"); then
+        echo "Unable to read the job's environment from $1." >&2
+        return 1
+    fi
+
+    if [[ -n "$found" ]]; then
+        echo "This job sets $found in its environment. Only the proxy agent may set these, so the job will not run." >&2
+        echo "Remove them from the pipeline and set them on the proxy agent. Agent operators can also list ORKA_ENDPOINT and ORKA_TOKEN in the agent's protected-environment-variables, which ignores job values instead." >&2
+        return 1
+    fi
+
+    return 0
+}
+
+# Removes from this shell's environment the job's values for variables that change where the Orka
+# CLI connects, or what it logs or writes: proxy settings, TLS roots, GODEBUG and KUBECONFIG. A
+# pipeline could otherwise route the CLI, and the token it sends, through a server it controls.
+# The job still gets these variables on the VM. Run it before the environment hook, so the hook can
+# set the agent's own values.
+#
+# Usage: drop_job_cli_env <env-json-file>
+function drop_job_cli_env {
+    local names name
+
+    if ! names=$(jq -r --arg pattern "$JOB_ENV_CLI_PATTERN" 'keys[] | select(test($pattern))' "$1"); then
+        echo "Unable to read the job's environment from $1." >&2
+        return 1
+    fi
+
+    while IFS= read -r name; do
+        if [[ -n "$name" ]]; then
+            unset "$name"
+            echo "Not using the job's $name for the Orka CLI. The job still gets it on the VM."
+        fi
+    done <<< "$names"
+}
+
+# Prints one 'export NAME=value' line per variable of the job's environment. Starts from
+# <env-json-file> and applies each NAME=value argument on top, so arguments win. jq's @sh
+# single-quotes every value, so bash takes it as is: '$' and '`' are not expanded and newlines are
+# kept. Names a shell cannot export are left out; job_env_script passes them another way.
+#
+# Usage: job_env_exports <env-json-file> [NAME=value]...
+function job_env_exports {
+    local env_json_file="$1"
+    shift
+
+    jq -r --arg pattern "$JOB_ENV_NAME_PATTERN" '
+        . + ($ARGS.positional | map(index("=") as $i | {key: .[:$i], value: .[$i + 1:]}) | from_entries)
+        | to_entries[]
+        | select(.key | test($pattern))
+        | "export \(.key)=\(.value | tostring | @sh)"
+    ' "$env_json_file" --args "$@"
+}
+
+# Prints the script the VM's bash reads from ssh's stdin: the job's environment as export lines
+# (see job_env_exports), then <run-script>. Variables whose names a shell cannot export, such as
+# Gradle's ORG_GRADLE_PROJECT_android.injected.signing.store.file, go to 'env' as single-quoted
+# NAME=value arguments instead, and env starts a second bash to run <run-script>.
+#
+# The environment goes on stdin rather than ssh's command line because the remote login shell
+# re-parses the command line, which would expand '$' in step commands.
+#
+# Usage: job_env_script <env-json-file> <run-script> [NAME=value]...
+function job_env_script {
+    local env_json_file="$1" run_script="$2" exports others
+    shift 2
+
+    if ! exports=$(job_env_exports "$env_json_file" "$@"); then
+        echo "Unable to read the job's environment from $env_json_file." >&2
+        return 1
+    fi
+
+    if ! others=$(jq -r --arg pattern "$JOB_ENV_NAME_PATTERN" '
+        [to_entries[] | select(.key | test($pattern) | not) | "\(.key)=\(.value | tostring)" | @sh] | join(" ")
+    ' "$env_json_file"); then
+        echo "Unable to read the job's environment from $env_json_file." >&2
+        return 1
+    fi
+
+    printf '%s\n' "$exports"
+    if [[ -z "$others" ]]; then
+        printf '%s\n' "$(<"$run_script")"
+    else
+        printf "exec env %s /bin/bash -s <<'ORKA_RUN_SCRIPT'\n" "$others"
+        printf '%s\n' "$(<"$run_script")"
+        printf 'ORKA_RUN_SCRIPT\n'
+    fi
+}
+
 function map_ip {
     local current_ip=${1}
     local result=$current_ip
+    local mapping
+    local -a mappings=()
     if [[ -f "$SETTINGS_FILE" ]]; then
-        mappings=($(jq -r '.mappings[] | .private_host, .public_host' $SETTINGS_FILE))
+        while IFS= read -r mapping; do
+            mappings+=("$mapping")
+        done < <(jq -r '.mappings[] | .private_host, .public_host' "$SETTINGS_FILE")
         for ((i = 0; i < ${#mappings[@]}; i+=2)); do
             if [[ "$current_ip" == "${mappings[$i]}" ]]; then
                 result=${mappings[$((i + 1))]}

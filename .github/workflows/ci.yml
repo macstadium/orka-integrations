@@ -10,10 +10,26 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
-    - name: Run ShellCheck
+    - name: Run ShellCheck on the GitLab scripts
       uses: ludeeus/action-shellcheck@2.0.0
       env:
         SHELLCHECK_OPTS: "-P ./GitLab/scripts"
       with:
         scandir: './GitLab/scripts/'
         check_together: 'yes'
+    - name: Run ShellCheck on the Buildkite scripts
+      uses: ludeeus/action-shellcheck@2.0.0
+      env:
+        SHELLCHECK_OPTS: "-P ./Buildkite/scripts"
+      with:
+        scandir: './Buildkite/scripts/'
+        check_together: 'yes'
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - name: Install bats-core
+      run: sudo apt-get update && sudo apt-get install -y bats
+    - name: Run the Buildkite tests
+      run: bats Buildkite/tests

@@ -1,0 +1,39 @@
+#!/bin/bash
+#
+# Fake ssh for the bats tests. Answers the sshd probe at once. For the job itself:
+#
+#   - saves the arguments one per line to $STUB_DIR/ssh-job-args
+#   - saves the script from stdin to $STUB_DIR/ssh-job-script
+#   - saves its PID to $STUB_DIR/ssh-job-pid and touches $STUB_DIR/ssh-job-started
+#   - sleeps $SSH_STUB_SLEEP seconds if set, and stops there
+#   - otherwise runs the script with bash in an empty environment, as a fresh ssh session would,
+#     with a fake buildkite-agent that saves the job's environment to $STUB_DIR/job-env.json
+#   - exits with the script's status if it fails, or with $SSH_STUB_EXIT (default: 0)
+
+exec 3>&-
+
+if [[ "$*" == *" echo ok" ]]; then
+    exit 0
+fi
+
+printf '%s\n' "$@" > "$STUB_DIR/ssh-job-args"
+cat > "$STUB_DIR/ssh-job-script"
+echo "$$" > "$STUB_DIR/ssh-job-pid"
+touch "$STUB_DIR/ssh-job-started"
+
+if [[ -n "${SSH_STUB_SLEEP-}" ]]; then
+    exec sleep "$SSH_STUB_SLEEP"
+fi
+
+vm_bin="$STUB_DIR/vm-bin"
+mkdir -p "$vm_bin"
+cat > "$vm_bin/buildkite-agent" <<'EOF'
+#!/bin/bash
+jq -n env > "$STUB_DIR/job-env.json"
+EOF
+chmod +x "$vm_bin/buildkite-agent"
+
+jq_dir="$(dirname "$(command -v jq)")"
+(cd "$STUB_DIR" && env -i HOME="$STUB_DIR" STUB_DIR="$STUB_DIR" PATH="$vm_bin:$jq_dir:/usr/bin:/bin" /bin/bash -s < "$STUB_DIR/ssh-job-script") || exit
+
+exit "${SSH_STUB_EXIT:-0}"
