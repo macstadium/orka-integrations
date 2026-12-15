@@ -66,11 +66,21 @@ refute_job_env_prefix() {
     fi
 }
 
-# Fails unless the VM was deleted, which deletes its emulators, and nothing was left to delete by
-# name.
+# Fails unless the VM was deleted first and then each emulator the job started, by name.
 assert_torn_down() {
-    assert_orka_called vm delete "$VM_NAME"
-    refute_orka_called emulator delete
+    local first_delete emulator
+
+    first_delete=$(grep -E '^(vm|emulator) delete ' "$ORKA_STUB_LOG" | head -n 1)
+    if [[ "$first_delete" != "vm delete $VM_NAME" ]]; then
+        echo "expected 'orka vm delete $VM_NAME' before any emulator delete in:" >&2
+        cat "$ORKA_STUB_LOG" >&2
+        return 1
+    fi
+
+    while read -r emulator; do
+        assert_orka_called emulator delete "$emulator"
+    done < <(sed -n 's/^emulator deploy \([^ ]*\) .*/\1/p' "$ORKA_STUB_LOG")
+
     [ ! -e "/tmp/$BUILDKITE_JOB_ID-emulators" ]
 }
 
@@ -468,13 +478,26 @@ record_vm_with_emulator() {
     echo "$VM_NAME-emu-1" > "/tmp/$BUILDKITE_JOB_ID-emulators/names"
 }
 
-@test "pre-exit deletes only the VM, which deletes its emulators" {
+@test "pre-exit deletes the VM, then its emulators by name" {
     record_vm_with_emulator
 
     run bash -c 'set -euo pipefail; source "$1"' _ "$BUILDKITE_HOOKS_PATH/pre-exit"
 
     [ "$status" -eq 0 ]
     assert_torn_down
+    assert_orka_called emulator delete "$VM_NAME-emu-1"
+}
+
+@test "pre-exit succeeds when the VM's delete already removed its emulators" {
+    export ORKA_STUB_EMULATOR_DELETE_EXIT=1
+    record_vm_with_emulator
+
+    run bash -c 'set -euo pipefail; source "$1"' _ "$BUILDKITE_HOOKS_PATH/pre-exit"
+
+    [ "$status" -eq 0 ]
+    assert_orka_called emulator delete "$VM_NAME-emu-1"
+    assert_output_contains "Ignoring the failed emulator delete"
+    [ ! -e "/tmp/$BUILDKITE_JOB_ID-emulators" ]
 }
 
 @test "pre-exit deletes the emulators by name when the VM delete fails, and fails" {

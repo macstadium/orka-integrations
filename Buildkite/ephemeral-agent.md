@@ -110,7 +110,7 @@ On Orka 4.0 and later, the proxy agent can deploy Android emulators next to each
 1. Checks each name against `orka emulator-config list` before it deploys the VM. An unknown name, two names that would set the same variables (such as `android-37.0` and `android-37-0`), or a cluster without emulator support fails the job, and nothing is left behind.
 2. Deploys the VM, then one emulator per entry, named `<vm-name>-emu-<n>`, while it waits for the VM's SSH. Emulator names are capped at 63 characters, so for a long VM name the part from `ORKA_VM_NAME_PREFIX` is shortened, keeping the VM name's job suffix.
 3. Passes the emulators' ADB relay addresses to the job as environment variables.
-4. Deletes the VM, which deletes its emulators, when the job ends, including when it fails, times out, or is cancelled.
+4. Deletes the VM and its emulators when the job ends, including when it fails, times out, or is cancelled.
 
 Emulators are all or nothing. If any emulator fails to deploy, or deploys without a relay address, the job fails and every emulator and the VM are deleted.
 
@@ -120,7 +120,7 @@ The proxy does not wait for Android to boot. The job connects with `adb` and wai
 
 * Orka 4.0 or later on Apple silicon, and the Orka 4.0 CLI in the proxy agent, which the [Dockerfile](Dockerfile) installs by default.
 * At least one emulator config. List them with `orka emulator-config list`.
-* For Play Store system images (`google_apis_playstore`), Orka 4.2 or later. Before 4.2, `adb` lists those emulators as `unauthorized` and cannot use them. Use `google_apis` images instead.
+* An emulator config with a `google_apis` system image. Play Store images (`google_apis_playstore`) are not supported yet: those emulators only trust an ADB key given when they are deployed, and the proxy does not pass one, so `adb` lists them as `unauthorized`.
 * `adb` on the VM image, or installed by the job.
 * 5 to 6 GB of free host memory per emulator, on top of the VM's own.
 

@@ -460,11 +460,14 @@ function stop_emulator_deploys {
     return 0
 }
 
-# Deletes the job's emulators by name, ignoring the result. Deleting the VM deletes its emulators
-# too, so pre-exit calls this only when there is no VM to delete or its delete failed. Never fails.
+# Deletes the job's emulators by name, ignoring the result. pre-exit calls this after it deletes the
+# VM. Deleting the VM deletes the emulators it owns, but Orka makes the VM an emulator's owner a
+# moment after it creates the emulator, so one created just before a cancel can outlive the VM.
+# Each emulator gets its own delete, all at once, so one that is already gone neither stops the
+# others nor uses up a cancelled job's grace period. Never fails.
 function delete_emulators {
-    local dir="$EMULATOR_STATE_DIR" name
-    local -a names=()
+    local dir="$EMULATOR_STATE_DIR" name pid failed=0
+    local -a names=() pids=()
 
     if [[ ! -d "$dir" ]]; then
         return 0
@@ -480,7 +483,16 @@ function delete_emulators {
 
     if (( ${#names[@]} > 0 )); then
         echo "Deleting Android emulators: $(join_names "${names[@]}")"
-        orka emulator delete "${names[@]}" || echo "Ignoring the failed emulator delete. Deleting the VM deletes its emulators."
+        for name in "${names[@]}"; do
+            orka emulator delete "$name" &
+            pids+=($!)
+        done
+        for pid in "${pids[@]}"; do
+            wait "$pid" || failed=1
+        done
+        if (( failed )); then
+            echo "Ignoring the failed emulator delete. An emulator that its VM's delete already removed cannot be deleted again."
+        fi
     fi
 
     rm -rf "$dir"

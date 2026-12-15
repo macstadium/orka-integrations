@@ -395,7 +395,8 @@ ORKA_EMULATOR_TABLET_API35_CONFIG=tablet-api35" ]
     run delete_emulators
 
     [ "$status" -eq 0 ]
-    assert_orka_called emulator delete buildkite-agent-x7k2p-emu-1 buildkite-agent-x7k2p-emu-2
+    assert_orka_called emulator delete buildkite-agent-x7k2p-emu-1
+    assert_orka_called emulator delete buildkite-agent-x7k2p-emu-2
     [ ! -d "$EMULATOR_STATE_DIR" ]
 }
 
