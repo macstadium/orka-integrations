@@ -66,9 +66,10 @@ refute_job_env_prefix() {
     fi
 }
 
-# Fails unless the VM was deleted first and then each emulator the job started, by name.
+# Fails unless the VM was deleted first and then the emulators the job started, by name in one
+# call.
 assert_torn_down() {
-    local first_delete emulator
+    local first_delete emulators
 
     first_delete=$(grep -E '^(vm|emulator) delete ' "$ORKA_STUB_LOG" | head -n 1)
     if [[ "$first_delete" != "vm delete $VM_NAME" ]]; then
@@ -77,9 +78,11 @@ assert_torn_down() {
         return 1
     fi
 
-    while read -r emulator; do
-        assert_orka_called emulator delete "$emulator"
-    done < <(sed -n 's/^emulator deploy \([^ ]*\) .*/\1/p' "$ORKA_STUB_LOG")
+    emulators=$(sed -n 's/^emulator deploy \([^ ]*\) .*/\1/p' "$ORKA_STUB_LOG" | sort -V | tr '\n' ' ')
+    if [[ -n "$emulators" ]]; then
+        # shellcheck disable=SC2086 # One argument per emulator name.
+        assert_orka_called emulator delete ${emulators% }
+    fi
 
     [ ! -e "/tmp/$BUILDKITE_JOB_ID-emulators" ]
 }
